@@ -7,12 +7,19 @@ on:
 
 jobs:
   release:
-    runs-on: macos-latest
+    runs-on: macos-15
     permissions:
       contents: write
 
     steps:
       - uses: actions/checkout@v4
+      - uses: ./.github/actions/blood
+      - name: Ensure Clang 17+
+        run: |
+          if ! clang --version | grep -Eq 'version (1[7-9]|[2-9][0-9])\.'; then
+            brew install llvm
+            echo "BLOOD_CC=$(brew --prefix llvm)/bin/clang" >> "$GITHUB_ENV"
+          fi
 
       - name: Set version from tag
         run: |
@@ -21,23 +28,13 @@ jobs:
           /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${VERSION}" Resources/Info.plist
           /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${{ github.run_number }}" Resources/Info.plist
 
-      - name: Build release binary
-        run: swift build -c release
-
       - name: Bundle app
-        run: |
-          mkdir -p MachineHealth.app/Contents/MacOS
-          mkdir -p MachineHealth.app/Contents/Resources
-          cp .build/release/MachineHealth MachineHealth.app/Contents/MacOS/MachineHealth
-          cp Resources/Info.plist MachineHealth.app/Contents/Info.plist
-          cp Resources/AppIcon.icns MachineHealth.app/Contents/Resources/AppIcon.icns
-          xattr -cr MachineHealth.app
-          codesign --force --deep --sign - MachineHealth.app
+        run: ./bundle.sh
 
       - name: Create zip and capture metadata
         run: |
           ZIP="MachineHealth-${{ env.VERSION }}.zip"
-          zip -r "${ZIP}" MachineHealth.app
+          ditto -c -k --keepParent dist/MachineHealth.app "${ZIP}"
           SHA256=$(shasum -a 256 "${ZIP}" | awk '{print $1}')
           echo "ZIP=${ZIP}"       >> $GITHUB_ENV
           echo "SHA256=${SHA256}" >> $GITHUB_ENV

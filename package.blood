@@ -1,0 +1,22 @@
+/// MachineHealth: a native macOS health monitor written in Blood.
+Package {
+    name: "machinehealth"
+    version: "2.0.0"
+    entry: "machinehealth.main"
+    toolchain: "0.0.30"
+    ffi: Ffi {
+        symbols: ["mh_*", "pipe", "read", "write", "close"]
+        macos: Link {
+            c_sources: ["native/macos.m", "native/probe.c"]
+            include_dirs: ["native"]
+            c_flags: ["-std=c23", "-fobjc-arc", "-Wall"]
+            frameworks: ["AppKit", "Foundation", "IOKit", "CoreFoundation", "UserNotifications", "ServiceManagement", "SystemConfiguration"]
+        }
+    }
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+        Dep { name: "ui.tokens", source: .Blood }
+        Dep { name: "motion", source: .Blood }
+    ]
+}

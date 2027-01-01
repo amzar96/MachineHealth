@@ -1,48 +1,53 @@
 APP_NAME    = MachineHealth
-BUILD_DIR   = .build/release
-BUNDLE_DIR  = $(APP_NAME).app
+BLOOD       ?= blood
+APP         = dist/$(APP_NAME).app
 INSTALL_DIR = /Applications
 
-.PHONY: build run bundle install clean release help
+.PHONY: build check test run bundle install clean release help
 
 build:
-	swift build -c release
+	$(BLOOD) build --release -o $(APP_NAME)
+
+check:
+	$(BLOOD) check src/main.blood
+
+test:
+	$(BLOOD) test src/state_tests.blood
 
 run:
-	swift run
+	$(BLOOD) run machinehealth.main
 
-bundle: build
-	mkdir -p $(BUNDLE_DIR)/Contents/MacOS
-	mkdir -p $(BUNDLE_DIR)/Contents/Resources
-	cp $(BUILD_DIR)/$(APP_NAME) $(BUNDLE_DIR)/Contents/MacOS/$(APP_NAME)
-	cp Resources/Info.plist $(BUNDLE_DIR)/Contents/Info.plist
-	cp Resources/AppIcon.icns $(BUNDLE_DIR)/Contents/Resources/AppIcon.icns
-	xattr -cr $(BUNDLE_DIR)
-	codesign --force --deep --sign - $(BUNDLE_DIR)
+bundle:
+	BLOOD="$(BLOOD)" ./bundle.sh
 
 install: bundle
-	cp -R $(BUNDLE_DIR) $(INSTALL_DIR)/$(BUNDLE_DIR)
+	rm -rf "$(INSTALL_DIR)/$(APP_NAME).app"
+	cp -R "$(APP)" "$(INSTALL_DIR)/"
 
 release:
 ifndef VERSION
-	$(error VERSION is required — usage: make release VERSION=1.2.0)
+	$(error VERSION is required — usage: make release VERSION=2.0.0)
 endif
 	@echo "Bumping version to $(VERSION)..."
 	/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $(VERSION)" Resources/Info.plist
+	@ver=$$(sed -n 's/^ *version: "\(.*\)"$$/\1/p' package.blood); \
+		sed -i '' "s/version: \"$$ver\"/version: \"$(VERSION)\"/" package.blood
 	/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $(shell git rev-list --count HEAD)" Resources/Info.plist
-	git add Resources/Info.plist
+	git add Resources/Info.plist package.blood
 	git commit -m "chore: bump version to $(VERSION)"
 	git tag v$(VERSION)
-	git push origin master --tags
+	git push origin HEAD --tags
 	@echo "Tag v$(VERSION) pushed — release workflow will handle the rest."
 
 clean:
-	rm -rf .build $(BUNDLE_DIR)
+	rm -rf dist $(APP_NAME) .blood
 
 help:
-	@printf "build              compile release binary\n"
-	@printf "run                run via swift run (dev)\n"
-	@printf "bundle             create MachineHealth.app\n"
+	@printf "build              compile release binary (needs Blood 0.0.30)\n"
+	@printf "check              type-check the app\n"
+	@printf "test               run unit tests\n"
+	@printf "run                run from source (dev)\n"
+	@printf "bundle             build dist/MachineHealth.app\n"
 	@printf "install            bundle + copy to /Applications\n"
 	@printf "release VERSION=x  bump version, tag, push — triggers CI release\n"
-	@printf "clean              remove .build and .app\n"
+	@printf "clean              remove build output\n"

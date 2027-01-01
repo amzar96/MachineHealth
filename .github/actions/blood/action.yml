@@ -1,0 +1,21 @@
+name: Install Blood
+description: Installs the Blood compiler on Windows or macOS, and checks its SHA-256
+runs:
+  using: composite
+  steps:
+    - shell: pwsh
+      env:
+        # Keep this the same as `toolchain` in package.blood.
+        VERSION: "0.0.30"
+        WINDOWS: "cd2afe5aeeb4a63d72cf7800b27bb349a99b069ddbae7592852778dbf9fddbec"
+        MACOS: "302e8fa1c7cdf15822870f8c4577eb7fd1f4796f06beedba6f545f2ac55007ed"
+      run: |
+        $file, $sha, $name = if ($IsWindows) { 'windows-x86_64.zip', $env:WINDOWS, 'blood.exe' } else { 'macos-arm64.tar.gz', $env:MACOS, 'blood' }
+        $got = Join-Path $env:RUNNER_TEMP $file
+        $dir = (New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'blood')).FullName
+        Invoke-WebRequest "https://github.com/anomalyco/blood/releases/download/v$env:VERSION/blood-$env:VERSION-$file" -OutFile $got
+        if ((Get-FileHash $got).Hash -ne $sha) { throw "The Blood download does not match its SHA-256" }
+        if ($IsWindows) { Expand-Archive $got $dir } else { tar -xzf $got -C $dir }
+        $exe = Get-ChildItem $dir -Recurse -File -Filter $name | Select-Object -First 1
+        $exe.DirectoryName >> $env:GITHUB_PATH
+        & $exe.FullName --version

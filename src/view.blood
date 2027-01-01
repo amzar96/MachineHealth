@@ -1,0 +1,603 @@
+/// Drawing. Pure: reads `State`, never does I/O or changes it.
+namespace machinehealth
+
+const CHART_W: f32 = 340.0
+const CHART_H: f32 = 84.0
+const SIDE_W: f32 = 154.0
+const SEG_W: f32 = 340.0
+
+struct Pal {
+    dark: bool
+    bg: ui.Color
+    card: ui.Color
+    border: ui.Color
+    hover: ui.Color
+    pressed: ui.Color
+    text: ui.Color
+    muted: ui.Color
+    faint: ui.Color
+    accent: ui.Color
+    accent_soft: ui.Color
+    chip_active: ui.Color
+    ok: ui.Color
+    warn: ui.Color
+    danger: ui.Color
+    track: ui.Color
+    knob: ui.Color
+    switch_off: ui.Color
+    ok_soft: ui.Color
+    warn_soft: ui.Color
+    danger_soft: ui.Color
+    accent_ring: ui.Color
+}
+
+fn rgb(hex: u32) -> ui.Color { ui.Color.from_rgb(hex, 1.0) }
+fn rgba(hex: u32, a: f32) -> ui.Color { ui.Color.from_rgb(hex, a) }
+
+fn palette(dark: bool) -> Pal {
+    if dark {
+        Pal {
+            dark: true
+            bg: rgba(0x0B0F15u32, 0.97)
+            card: rgba(0x1A2330u32, 0.86)
+            border: rgba(0xFFFFFFu32, 0.014)
+            hover: rgba(0xFFFFFFu32, 0.026)
+            pressed: rgba(0xFFFFFFu32, 0.045)
+            text: rgb(0xF2F6FBu32)
+            muted: rgb(0x9BAABCu32)
+            faint: rgb(0x6B7B8Eu32)
+            accent: rgb(0x5AA9FFu32)
+            accent_soft: rgb(0x182C44u32)
+            chip_active: rgb(0x1B3A5Fu32)
+            ok: rgb(0x3DDC97u32)
+            warn: rgb(0xFFB454u32)
+            danger: rgb(0xFF6B6Bu32)
+            track: rgba(0xFFFFFFu32, 0.028)
+            knob: rgb(0xFFFFFFu32)
+            switch_off: rgb(0x2B3748u32)
+            ok_soft: rgb(0x123A2Bu32)
+            warn_soft: rgb(0x3D2C15u32)
+            danger_soft: rgb(0x3D1B1Du32)
+            accent_ring: rgba(0x5AA9FFu32, 0.20)
+        }
+    } else {
+        Pal {
+            dark: false
+            bg: rgba(0xF2F5FAu32, 0.92)
+            card: rgba(0xFFFFFFu32, 0.88)
+            border: rgba(0x000000u32, 0.022)
+            hover: rgba(0x000000u32, 0.03)
+            pressed: rgba(0x000000u32, 0.05)
+            text: rgb(0x0F1720u32)
+            muted: rgb(0x5C6A7Au32)
+            faint: rgb(0x8391A1u32)
+            accent: rgb(0x2563EBu32)
+            accent_soft: rgb(0xDCE8FBu32)
+            chip_active: rgb(0xD5E4FAu32)
+            ok: rgb(0x0E9F6Eu32)
+            warn: rgb(0xC2740Au32)
+            danger: rgb(0xDC2626u32)
+            track: rgba(0x000000u32, 0.04)
+            knob: rgb(0xFFFFFFu32)
+            switch_off: rgb(0xC5D0DDu32)
+            ok_soft: rgb(0xD3F2E4u32)
+            warn_soft: rgb(0xFBEBD1u32)
+            danger_soft: rgb(0xFADCDC32)
+            accent_ring: rgba(0x2563EBu32, 0.16)
+        }
+    }
+}
+
+fn cut(mut v: ui.View<Msg>, text: str, max_w: f32, f: ui.Font) -> str {
+    if v.measure_text(text, f) <= max_w { return text.clone() }
+    let b: [u8] = text
+    let keep = b.len()
+    while keep > 0u64 {
+        keep -= 1u64
+        if !text.is_char_boundary(keep) { continue }
+        if v.measure_text("${text[0..keep]}…", f) <= max_w { break }
+    }
+    "${text[0..keep]}…"
+}
+
+fn clamp01(x: f32) -> f32 {
+    if !std.f32.is_finite(x) { return 0.0 }
+    if x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else { x }
+}
+
+fn meter_color(p: Pal, value: f32, warn: f32, crit: f32) -> ui.Color {
+    if value >= crit { p.danger } else if value >= warn { p.warn } else { p.ok }
+}
+
+fn text_style(mut v: ui.View<Msg>, c: ui.Color, pt: f32, face: u8) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(c), font: ui.Font.sized(pt, face) })
+}
+
+fn center_style(mut v: ui.View<Msg>, c: ui.Color, pt: f32, face: u8) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(c), font: ui.Font.aligned(pt, face, .Center) })
+}
+
+fn card_style(mut v: ui.View<Msg>, p: Pal, pad: f32) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(p.card)
+        border: .Some(p.border)
+        border_w: 1.0
+        radius: 14.0
+        corners: .Squircle
+        pad: ui.Insets.all(pad)
+    })
+}
+
+// --- Small controls -------------------------------------------------------------------------
+
+fn icon_action(mut v: ui.View<Msg>, key: str, symbol: str, move msg: Msg, p: Pal) {
+    let st = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        hover_bg: .Some(p.hover)
+        pressed_bg: .Some(p.pressed)
+        radius: 8.0
+    })
+    v.col(key, ui.Box { w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center, style: st }) { mut v =>
+        v.on_click(move msg)
+        v.system_symbol("i", symbol, 16.0, 12.5, 1u8, ui.IconTint.Color { color: p.muted })
+    }
+}
+
+fn chip_tab(mut v: ui.View<Msg>, key: str, label: str, active: bool, move msg: Msg, p: Pal) {
+    let st = v.style(ui.Style {
+        bg: .Some(if active { p.chip_active } else { ui.Color.clear() })
+        hover_bg: .Some(if active { p.chip_active } else { p.hover })
+        pressed_bg: .Some(p.pressed)
+        radius: 7.0
+        pad: ui.Insets.xy(9.0, 0.0)
+        color: .Some(if active { p.accent } else { p.muted })
+        font: ui.Font.aligned(11.0, ui.FACE_MEDIUM, .Center)
+    })
+    v.button_box(key, label, .Hug, .Fixed { pt: 24.0 }, st, move msg)
+}
+
+fn seg_msg(kind: u64, ix: u64) -> Msg {
+    match kind {
+        0u64 => Msg.SetMenuBar(ix)
+        1u64 => Msg.SetInterval(ix)
+        2u64 => Msg.SetAlert(ix)
+        _ => Msg.SetTheme(ix)
+    }
+}
+
+fn segmented(mut v: ui.View<Msg>, key: str, labels: [str], choice: u64, kind: u64, width: f32, p: Pal) {
+    let n = labels.len()
+    if n == 0u64 { return }
+    let gap = 2.0f32
+    let w = (width - 6.0 - gap * (n - 1u64).to_f32()) / n.to_f32()
+    let track_st = v.style(ui.Style { bg: .Some(p.track), radius: 10.0, corners: .Squircle, pad: ui.Insets.all(3.0) })
+    v.row(key, ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: 32.0 }, gap, style: track_st, align: .Center }) { mut v =>
+        for i in 0..n {
+            let on = i == choice
+            let st = v.style(ui.Style {
+                bg: .Some(if on { p.chip_active } else { ui.Color.clear() })
+                hover_bg: .Some(if on { p.chip_active } else { p.hover })
+                pressed_bg: .Some(p.pressed)
+                radius: 7.0
+                color: .Some(if on { p.accent } else { p.muted })
+                font: ui.Font.aligned(11.0, ui.FACE_MEDIUM, .Center)
+            })
+            v.button_box("seg${i}", labels[i], .Fixed { pt: w }, .Fill, st, seg_msg(kind, i))
+        }
+    }
+}
+
+fn switch_row(mut v: ui.View<Msg>, key: str, label: str, checked: bool, move msg: Msg, p: Pal) {
+    v.row(key, ui.Box { h: .Fixed { pt: 30.0 }, align: .Center }) { mut v =>
+        v.on_click(move msg)
+        v.text("label", label, text_style(mut v, p.text, 12.0, ui.FACE_REGULAR))
+        v.space()
+        let track_st = v.style(ui.Style { bg: .Some(if checked { p.accent } else { p.switch_off }), radius: 11.0, corners: .Capsule })
+        v.row("track", ui.Box { w: .Fixed { pt: 38.0 }, h: .Fixed { pt: 22.0 }, align: .Center, justify: if checked { .End } else { .Start }, style: track_st, pad: ui.Insets.xy(2.0, 0.0) }) { mut v =>
+            let knob_st = v.style(ui.Style { bg: .Some(p.knob), radius: 9.0, corners: .Capsule })
+            v.rect("knob", ui.Box { w: .Fixed { pt: 18.0 }, h: .Fixed { pt: 18.0 }, style: knob_st })
+        }
+    }
+}
+
+// --- Canvas paint ---------------------------------------------------------------------------
+
+fn paint_ring(mut c: ui.canvas.Ctx, fraction: f32, ink: ui.Color, track: ui.Color) {
+    let center = ui.canvas.Pt.new(c.bounds.w * 0.5, c.bounds.h * 0.5)
+    let radius = c.bounds.w * 0.5 - 7.0
+    let track_st = ui.canvas.StrokeStyle { width: 7.0, ink: track }
+    c.arc(center, radius, 0.0, motion.TAU, track_st)
+    let f = clamp01(fraction)
+    if f > 0.001 {
+        let start: f32 = -1.5707964
+        let end: f32 = start + motion.TAU * f
+        let glow_st = ui.canvas.StrokeStyle { width: 11.0, ink: ink.with_alpha(0.16), caps: ui.CAP_ROUND }
+        c.arc(center, radius, start, end, glow_st)
+        let st = ui.canvas.StrokeStyle { width: 7.0, ink: ink, caps: ui.CAP_ROUND }
+        c.arc(center, radius, start, end, st)
+    }
+}
+
+fn paint_bar(mut c: ui.canvas.Ctx, fraction: f32, ink: ui.Color, track: ui.Color) {
+    let w = c.bounds.w
+    let h = c.bounds.h
+    let y = h * 0.5
+    c.line(ui.canvas.Pt.new(3.0, y), ui.canvas.Pt.new(w - 3.0, y), ui.canvas.StrokeStyle { width: h, ink: track, caps: ui.CAP_ROUND })
+    let f = clamp01(fraction)
+    if f > 0.001 {
+        let x1 = 3.0 + (w - 6.0) * f
+        c.line(ui.canvas.Pt.new(3.0, y), ui.canvas.Pt.new(x1, y), ui.canvas.StrokeStyle { width: h, ink: ink, caps: ui.CAP_ROUND })
+    }
+}
+
+fn chart_y(v: f32, maxv: f32, h: f32) -> f32 {
+    let top = 4.0
+    let bottom = h - 2.0
+    let f = clamp01(v / maxv)
+    bottom - (bottom - top) * f
+}
+
+fn paint_series(mut c: ui.canvas.Ctx, hist: [f32], maxv: f32, ink: ui.Color, track: ui.Color, fill: bool, grid: bool) {
+    let w = c.bounds.w
+    let h = c.bounds.h
+    let n = hist.len()
+    if n < 2u64 || maxv <= 0.0 { return }
+    if grid {
+        let gst = ui.canvas.StrokeStyle { width: 1.0, ink: track }
+        c.line(ui.canvas.Pt.new(0.0, h * 0.25), ui.canvas.Pt.new(w, h * 0.25), gst)
+        c.line(ui.canvas.Pt.new(0.0, h * 0.50), ui.canvas.Pt.new(w, h * 0.50), gst)
+        c.line(ui.canvas.Pt.new(0.0, h * 0.75), ui.canvas.Pt.new(w, h * 0.75), gst)
+    }
+    let step = w / (n - 1u64).to_f32()
+    let line_st = ui.canvas.StrokeStyle { width: 1.9, ink: ink, caps: ui.CAP_ROUND }
+    let top = ink.with_alpha(0.26)
+    let bottom = ink.with_alpha(0.0)
+    let i: u64 = 0u64
+    while i + 1u64 < n {
+        let x0 = i.to_f32() * step
+        let x1 = (i + 1u64).to_f32() * step
+        let y0 = chart_y(hist[i], maxv, h)
+        let y1 = chart_y(hist[i + 1u64], maxv, h)
+        let a = ui.canvas.Pt.new(x0, y0)
+        let b = ui.canvas.Pt.new(x1, y1)
+        if fill {
+            let ba = ui.canvas.Pt.new(x0, h)
+            let bb = ui.canvas.Pt.new(x1, h)
+            c.tri(a, b, bb, top, top, bottom, 0u32)
+            c.tri(a, bb, ba, top, bottom, bottom, 0u32)
+        }
+        c.line(a, b, line_st)
+        i += 1u64
+    }
+    let lx = w
+    let ly = chart_y(hist[n - 1u64], maxv, h)
+    let dot_st = ui.canvas.StrokeStyle { width: 3.2, ink: ink, caps: ui.CAP_ROUND }
+    c.arc(ui.canvas.Pt.new(lx - 2.0, ly), 0.8, 0.0, motion.TAU, dot_st)
+}
+
+fn net_max(rx: [f32], tx: [f32]) -> f32 {
+    let m: f32 = 128.0 * 1024.0
+    let i: u64 = 0u64
+    while i < rx.len() {
+        if rx[i] > m { m = rx[i] }
+        i += 1u64
+    }
+    let j: u64 = 0u64
+    while j < tx.len() {
+        if tx[j] > m { m = tx[j] }
+        j += 1u64
+    }
+    m * 1.15
+}
+
+// --- Dashboard ------------------------------------------------------------------------------
+
+fn gauge(mut v: ui.View<Msg>, key: str, label: str, pct: f32, ink: ui.Color, sub: str, p: Pal) {
+    let st = v.style(ui.Style {
+        bg: .Some(p.card)
+        border: .Some(p.border)
+        border_w: 1.0
+        radius: 14.0
+        corners: .Squircle
+        pad: ui.Insets.xy(10.0, 10.0)
+    })
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center, style: st }) { mut v =>
+        v.stack("ring", ui.Box { w: .Fixed { pt: 78.0 }, h: .Fixed { pt: 78.0 }, align: .Center, justify: .Center }) { mut v =>
+            v.canvas_static("arc", ui.Size { w: 78.0, h: 78.0 }) { mut c =>
+                paint_ring(mut c, pct / 100.0, ink, p.track)
+            }
+            v.col("center", ui.Box { w: .Fixed { pt: 78.0 }, h: .Fixed { pt: 78.0 }, align: .Center, justify: .Center }) { mut v =>
+                v.text("num", "${round_i(pct)}%", center_style(mut v, p.text, 17.0, ui.FACE_SEMIBOLD))
+            }
+        }
+        v.text("label", label, center_style(mut v, p.muted, 10.0, ui.FACE_SEMIBOLD))
+        v.text("sub", sub, center_style(mut v, p.faint, 9.5, ui.FACE_REGULAR))
+    }
+}
+
+fn header(s: State, mut v: ui.View<Msg>, p: Pal) {
+    let (label, tone) = overall(s, p)
+    v.row("header", ui.Box { h: .Fixed { pt: 42.0 }, align: .Center, gap: 10.0 }) { mut v =>
+        let logo = v.style(ui.Style { bg: .Some(p.accent_soft), radius: 10.0, corners: .Squircle })
+        v.col("logo", ui.Box { w: .Fixed { pt: 34.0 }, h: .Fixed { pt: 34.0 }, align: .Center, justify: .Center, style: logo }) { mut v =>
+            v.system_symbol("pulse", "waveform.path.ecg", 20.0, 15.0, 2u8, ui.IconTint.Color { color: p.accent })
+        }
+        v.col("titles", ui.Box { w: .Fill, gap: 1.0, h: .Hug }) { mut v =>
+            v.text("name", "MachineHealth", text_style(mut v, p.text, 14.5, ui.FACE_SEMIBOLD))
+            let sub_text = cut(mut v, s.host, 180.0, ui.Font.sized(10.0, ui.FACE_REGULAR))
+            v.text("sub", sub_text, text_style(mut v, p.muted, 10.0, ui.FACE_REGULAR))
+        }
+        let pill = v.style(ui.Style {
+            bg: .Some(if tone == 0 { p.ok_soft } else if tone == 1 { p.warn_soft } else { p.danger_soft })
+            radius: 11.0
+            corners: .Capsule
+            pad: ui.Insets.xy(8.0, 4.0)
+        })
+        v.row("pill", ui.Box { h: .Hug, align: .Center, gap: 5.0, style: pill }) { mut v =>
+            let dot = v.style(ui.Style { bg: .Some(if tone == 0 { p.ok } else if tone == 1 { p.warn } else { p.danger }), radius: 3.0 })
+            v.rect("dot", ui.Box { w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 }, style: dot })
+            v.text("t", label, text_style(mut v, if tone == 0 { p.ok } else if tone == 1 { p.warn } else { p.danger }, 10.5, ui.FACE_MEDIUM))
+        }
+        icon_action(mut v, "gear", "gearshape.fill", Msg.Go(.Settings), p)
+    }
+}
+
+fn overall(s: State, p: Pal) -> (str, u64) {
+    let (warn, crit) = thresholds(s.prefs.alert)
+    if s.m.cpu_pct >= crit || s.m.mem_pct >= crit || disk_pct(s.m) >= 95.0 || s.m.thermal >= 3i32 || s.m.pressure >= 4i32 {
+        return ("Critical", 2u64)
+    }
+    if s.m.cpu_pct >= warn || s.m.mem_pct >= warn || disk_pct(s.m) >= 80.0 || s.m.thermal >= 2i32 || s.m.pressure >= 2i32 {
+        return ("Elevated", 1u64)
+    }
+    ("Healthy", 0u64)
+}
+
+fn disk_pct(m: Metrics) -> f32 {
+    if m.disk_total > 0u64 { (m.disk_used.to_f32() / m.disk_total.to_f32()) * 100.0 } else { 0.0 }
+}
+
+fn activity_card(s: State, mut v: ui.View<Msg>, p: Pal) {
+    let (warn, crit) = thresholds(s.prefs.alert)
+    let st = v.style(ui.Style {
+        bg: .Some(p.card)
+        border: .Some(p.border)
+        border_w: 1.0
+        radius: 14.0
+        corners: .Squircle
+        pad: ui.Insets.all(12.0)
+    })
+    v.col("activity", ui.Box { h: .Hug, gap: 8.0, style: st }) { mut v =>
+        v.row("head", ui.Box { h: .Fixed { pt: 24.0 }, align: .Center, gap: 4.0 }) { mut v =>
+            chip_tab(mut v, "t_cpu", "CPU", s.tab is .Cpu, Msg.Tab(.Cpu), p)
+            chip_tab(mut v, "t_mem", "Memory", s.tab is .Memory, Msg.Tab(.Memory), p)
+            chip_tab(mut v, "t_net", "Network", s.tab is .Network, Msg.Tab(.Network), p)
+            v.space()
+            let value = match s.tab {
+                .Cpu => fmt_pct1(s.m.cpu_pct)
+                .Memory => fmt_pct1(s.m.mem_pct)
+                .Network => "↓ ${fmt_rate(s.m.rx_rate)}  ↑ ${fmt_rate(s.m.tx_rate)}"
+            }
+            v.text("val", value, text_style(mut v, p.muted, 11.0, ui.FACE_MEDIUM))
+        }
+        match s.tab {
+            .Cpu => v.canvas_static("chart", ui.Size { w: CHART_W, h: CHART_H }) { mut c =>
+                paint_series(mut c, s.hist_cpu, 100.0, meter_color(p, s.m.cpu_pct, warn, crit), p.track, true, true)
+            }
+            .Memory => v.canvas_static("chart", ui.Size { w: CHART_W, h: CHART_H }) { mut c =>
+                paint_series(mut c, s.hist_mem, 100.0, meter_color(p, s.m.mem_pct, warn, crit), p.track, true, true)
+            }
+            .Network => v.canvas_static("chart", ui.Size { w: CHART_W, h: CHART_H }) { mut c =>
+                let mx = net_max(s.hist_rx, s.hist_tx)
+                paint_series(mut c, s.hist_rx, mx, p.accent, p.track, true, true)
+                paint_series(mut c, s.hist_tx, mx, p.ok, ui.Color.clear(), false, false)
+            }
+        }
+        v.row("legend", ui.Box { h: .Hug, align: .Center, gap: 10.0 }) { mut v =>
+            let legend = match s.tab {
+                .Cpu => "user ${fmt_pct1(s.m.cpu_user)} · sys ${fmt_pct1(s.m.cpu_sys)} · load ${fmt_load(s.m.load1)}"
+                .Memory => "wired ${fmt_bytes(s.m.mem_wired)} · compressed ${fmt_bytes(s.m.mem_compressed)} · cached ${fmt_bytes(s.m.mem_cached)}"
+                .Network => "↓ download  ↑ upload · 48 samples"
+            }
+            v.text("l", legend, text_style(mut v, p.faint, 10.0, ui.FACE_REGULAR))
+        }
+    }
+}
+
+fn memory_card(s: State, mut v: ui.View<Msg>, p: Pal) {
+    let (warn, crit) = thresholds(s.prefs.alert)
+    let color = meter_color(p, s.m.mem_pct, warn, crit)
+    let st = v.style(ui.Style {
+        bg: .Some(p.card)
+        border: .Some(p.border)
+        border_w: 1.0
+        radius: 14.0
+        corners: .Squircle
+        pad: ui.Insets.all(12.0)
+    })
+    v.col("memory", ui.Box { h: .Hug, gap: 7.0, style: st }) { mut v =>
+        v.row("top", ui.Box { h: .Hug, align: .Center }) { mut v =>
+            v.text("title", "MEMORY", text_style(mut v, p.muted, 10.5, ui.FACE_SEMIBOLD))
+            v.space()
+            let pr = pressure_text(s.m.pressure)
+            let pr_color = if s.m.pressure >= 4i32 { p.danger } else if s.m.pressure >= 2i32 { p.warn } else { p.ok }
+            v.text("pressure", "Pressure ${pr}", text_style(mut v, pr_color, 10.0, ui.FACE_MEDIUM))
+        }
+        v.row("big", ui.Box { h: .Hug, align: .End, gap: 6.0 }) { mut v =>
+            v.text("pct", fmt_pct1(s.m.mem_pct), text_style(mut v, p.text, 20.0, ui.FACE_SEMIBOLD))
+            v.text("used", "${fmt_bytes(s.m.mem_used)} of ${fmt_bytes(s.m.mem_total)} used", text_style(mut v, p.muted, 11.0, ui.FACE_REGULAR))
+            v.space()
+            let pr_st = text_style(mut v, p.faint, 10.0, ui.FACE_REGULAR)
+            v.text("swap", "Swap ${fmt_bytes(s.m.swap_used)}", pr_st)
+        }
+        v.canvas_static("bar", ui.Size { w: CHART_W, h: 6.0 }) { mut c =>
+            paint_bar(mut c, s.m.mem_pct / 100.0, color, p.track)
+        }
+    }
+}
+
+fn battery_card(s: State, mut v: ui.View<Msg>, p: Pal) {
+    let color = if s.m.bat_pct <= 10i32 { p.danger } else if s.m.bat_pct <= 20i32 { p.warn } else { p.ok }
+    let st = card_style(mut v, p, 12.0)
+    v.col("battery", ui.Box { h: .Hug, gap: 6.0, style: st }) { mut v =>
+        v.row("head", ui.Box { h: .Hug, align: .Center }) { mut v =>
+            v.text("title", "BATTERY", text_style(mut v, p.muted, 10.5, ui.FACE_SEMIBOLD))
+            v.space()
+            v.system_symbol("icon", if s.m.bat_charging { "battery.100.bolt" } else { "battery.75" }, 18.0, 14.0, 1u8, ui.IconTint.Color { color })
+        }
+        v.row("big", ui.Box { h: .Hug, align: .End, gap: 5.0 }) { mut v =>
+            v.text("pct", "${s.m.bat_pct}%", text_style(mut v, p.text, 20.0, ui.FACE_SEMIBOLD))
+            v.text("state", if s.m.bat_charging { "Charging" } else if s.m.bat_charged { "Full" } else { "On battery" }, text_style(mut v, color, 10.5, ui.FACE_MEDIUM))
+        }
+        v.canvas_static("bar", ui.Size { w: SIDE_W, h: 6.0 }) { mut c =>
+            paint_bar(mut c, s.m.bat_pct.to_f32() / 100.0, color, p.track)
+        }
+        v.text("sub", battery_subtitle(s), text_style(mut v, p.muted, 10.0, ui.FACE_REGULAR))
+        v.text("meta", "${s.m.bat_cycles} cycles · ${condition_text(s.m.bat_condition)}", text_style(mut v, p.faint, 9.5, ui.FACE_REGULAR))
+    }
+}
+
+fn swap_card(s: State, mut v: ui.View<Msg>, p: Pal) {
+    let st = card_style(mut v, p, 12.0)
+    let frac = if s.m.swap_total > 0u64 { s.m.swap_used.to_f32() / s.m.swap_total.to_f32() } else { 0.0 }
+    v.col("swapcard", ui.Box { h: .Hug, gap: 6.0, style: st }) { mut v =>
+        v.row("head", ui.Box { h: .Hug, align: .Center }) { mut v =>
+            v.text("title", "SWAP", text_style(mut v, p.muted, 10.5, ui.FACE_SEMIBOLD))
+            v.space()
+            v.system_symbol("icon", "internaldrive", 18.0, 14.0, 1u8, ui.IconTint.Color { color: p.accent })
+        }
+        v.row("big", ui.Box { h: .Hug, align: .End, gap: 5.0 }) { mut v =>
+            v.text("used", fmt_bytes(s.m.swap_used), text_style(mut v, p.text, 20.0, ui.FACE_SEMIBOLD))
+            v.text("state", "used", text_style(mut v, p.muted, 10.5, ui.FACE_MEDIUM))
+        }
+        v.canvas_static("bar", ui.Size { w: SIDE_W, h: 6.0 }) { mut c =>
+            paint_bar(mut c, frac, if frac > 0.8 { p.warn } else { p.ok }, p.track)
+        }
+        v.text("sub", "${fmt_bytes(s.m.swap_total)} total", text_style(mut v, p.muted, 10.0, ui.FACE_REGULAR))
+        v.text("meta", "Compressed ${fmt_bytes(s.m.mem_compressed)}", text_style(mut v, p.faint, 9.5, ui.FACE_REGULAR))
+    }
+}
+
+fn system_card(s: State, mut v: ui.View<Msg>, p: Pal) {
+    let st = card_style(mut v, p, 12.0)
+    let cores = if s.cores > 0i32 { s.cores.to_f32() } else { 1.0 }
+    let frac = clamp01(s.m.load1 / cores)
+    let load_color = if s.m.load1 > cores * 1.5 { p.danger } else if s.m.load1 > cores { p.warn } else { p.ok }
+    let thermal_color = if s.m.thermal >= 3i32 { p.danger } else if s.m.thermal >= 2i32 { p.warn } else { p.ok }
+    v.col("system", ui.Box { h: .Hug, gap: 6.0, style: st }) { mut v =>
+        v.row("head", ui.Box { h: .Hug, align: .Center }) { mut v =>
+            v.text("title", "SYSTEM", text_style(mut v, p.muted, 10.5, ui.FACE_SEMIBOLD))
+            v.space()
+            v.system_symbol("icon", "thermometer.medium", 18.0, 14.0, 1u8, ui.IconTint.Color { color: thermal_color })
+        }
+        v.row("big", ui.Box { h: .Hug, align: .End, gap: 5.0 }) { mut v =>
+            v.text("load", fmt_load(s.m.load1), text_style(mut v, p.text, 20.0, ui.FACE_SEMIBOLD))
+            v.text("state", "load · ${s.cores} threads", text_style(mut v, p.muted, 10.5, ui.FACE_MEDIUM))
+        }
+        v.canvas_static("bar", ui.Size { w: SIDE_W, h: 6.0 }) { mut c =>
+            paint_bar(mut c, frac, load_color, p.track)
+        }
+        v.text("sub", "5m ${fmt_load(s.m.load5)} · 15m ${fmt_load(s.m.load15)}", text_style(mut v, p.muted, 10.0, ui.FACE_REGULAR))
+        v.text("meta", "${thermal_text(s.m.thermal)} thermal · up ${fmt_uptime(s.m.uptime)}", text_style(mut v, thermal_color, 9.5, ui.FACE_REGULAR))
+    }
+}
+
+fn footer(s: State, mut v: ui.View<Msg>, p: Pal) {
+    v.row("foot", ui.Box { h: .Fixed { pt: 28.0 }, align: .Center }) { mut v =>
+        if !s.toast.is_empty() {
+            v.text("note", s.toast, text_style(mut v, p.ok, 10.0, ui.FACE_MEDIUM))
+        } else {
+            v.text("note", "macOS ${s.osver} · ${s.pcores}C/${s.cores}T", text_style(mut v, p.faint, 10.0, ui.FACE_REGULAR))
+        }
+        v.space()
+        icon_action(mut v, "b_copy", "doc.on.doc", Msg.Copy, p)
+        icon_action(mut v, "b_refresh", "arrow.clockwise", Msg.Refresh, p)
+        icon_action(mut v, "b_quit", "power", Msg.Quit, p)
+    }
+}
+
+fn dashboard(s: State, mut v: ui.View<Msg>, p: Pal) {
+    let (warn, crit) = thresholds(s.prefs.alert)
+    header(s, mut v, p)
+
+    let hero_b = ui.Box { h: .Hug, gap: 8.0 }
+    let cols: [ui.GridTrack; 3] = [ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }]
+    v.grid("hero", hero_b, cols) { mut v =>
+        gauge(mut v, "g_cpu", "CPU", s.m.cpu_pct, meter_color(p, s.m.cpu_pct, warn, crit), "load ${fmt_load(s.m.load1)}", p)
+        gauge(mut v, "g_mem", "MEMORY", s.m.mem_pct, meter_color(p, s.m.mem_pct, warn, crit), "${fmt_bytes(s.m.mem_used)} / ${fmt_bytes(s.m.mem_total)}", p)
+        gauge(mut v, "g_disk", "DISK", disk_pct(s.m), meter_color(p, disk_pct(s.m), 80.0, 95.0), "${fmt_bytes(s.m.disk_free)} free", p)
+    }
+
+    activity_card(s, mut v, p)
+    memory_card(s, mut v, p)
+
+    let bottom_cols: [ui.GridTrack; 2] = [ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }]
+    v.grid("bottom", ui.Box { h: .Hug, gap: 8.0 }, bottom_cols) { mut v =>
+        if s.m.bat_present { battery_card(s, mut v, p) } else { swap_card(s, mut v, p) }
+        system_card(s, mut v, p)
+    }
+
+    footer(s, mut v, p)
+}
+
+// --- Settings -------------------------------------------------------------------------------
+
+fn settings(s: State, mut v: ui.View<Msg>, p: Pal) {
+    v.row("set_head", ui.Box { h: .Fixed { pt: 36.0 }, align: .Center, gap: 8.0 }) { mut v =>
+        icon_action(mut v, "back", "chevron.left", Msg.Go(.Dashboard), p)
+        v.text("title", "Settings", text_style(mut v, p.text, 16.0, ui.FACE_SEMIBOLD))
+        v.space()
+        v.text("ver", "v${APP_VERSION}", text_style(mut v, p.faint, 10.5, ui.FACE_REGULAR))
+    }
+
+    let st = v.style(ui.Style {
+        bg: .Some(p.card)
+        border: .Some(p.border)
+        border_w: 1.0
+        radius: 14.0
+        corners: .Squircle
+        pad: ui.Insets.all(12.0)
+    })
+
+    v.col("set_body", ui.Box { h: .Hug, gap: 10.0 }) { mut v =>
+        v.col("c_theme", ui.Box { h: .Hug, gap: 8.0, style: st }) { mut v =>
+            v.text("t", "Appearance", text_style(mut v, p.text, 12.0, ui.FACE_MEDIUM))
+            segmented(mut v, "seg_theme", THEME_LABELS, s.prefs.theme, 3u64, SEG_W, p)
+        }
+        v.col("c_menu", ui.Box { h: .Hug, gap: 8.0, style: st }) { mut v =>
+            v.text("t", "Menu bar display", text_style(mut v, p.text, 12.0, ui.FACE_MEDIUM))
+            segmented(mut v, "seg_menu", MENU_LABELS, s.prefs.menu_bar, 0u64, SEG_W, p)
+        }
+        v.col("c_interval", ui.Box { h: .Hug, gap: 8.0, style: st }) { mut v =>
+            v.text("t", "Refresh every", text_style(mut v, p.text, 12.0, ui.FACE_MEDIUM))
+            segmented(mut v, "seg_interval", INTERVAL_LABELS, s.prefs.interval, 1u64, SEG_W, p)
+        }
+        v.col("c_alert", ui.Box { h: .Hug, gap: 8.0, style: st }) { mut v =>
+            v.text("t", "Alert sensitivity", text_style(mut v, p.text, 12.0, ui.FACE_MEDIUM))
+            segmented(mut v, "seg_alert", ALERT_LABELS, s.prefs.alert, 2u64, SEG_W, p)
+            v.text("desc", threshold_line(s.prefs.alert), text_style(mut v, p.faint, 10.0, ui.FACE_REGULAR))
+            switch_row(mut v, "sw_notify", "Critical notifications", s.prefs.notify, Msg.SetNotify(!s.prefs.notify), p)
+            switch_row(mut v, "sw_login", "Launch at login", s.prefs.launch_at_login, Msg.SetLogin(!s.prefs.launch_at_login), p)
+        }
+        v.col("c_about", ui.Box { h: .Hug, gap: 4.0, style: st }) { mut v =>
+            v.text("t", "MachineHealth ${APP_VERSION}", text_style(mut v, p.text, 12.0, ui.FACE_MEDIUM))
+            v.text("a", "Native menu bar monitor · written in Blood", text_style(mut v, p.muted, 10.5, ui.FACE_REGULAR))
+            v.text("b", "${s.model} · ${s.pcores} cores / ${s.cores} threads · macOS ${s.osver}", text_style(mut v, p.faint, 10.0, ui.FACE_REGULAR))
+        }
+    }
+
+    v.space()
+    footer(s, mut v, p)
+}
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let p = palette(s.dark)
+    let root_st = v.style(ui.Style { bg: .Some(p.bg), pad: ui.Insets.all(14.0) })
+    v.col("root", ui.Box { w: .Fill, h: .Fill, gap: 10.0, style: root_st }) { mut v =>
+        v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Hide)
+        v.key(ui.KeyIn.Char { ch: 114u32 }, ui.Mods { cmd: true }, Msg.Refresh)
+        v.key(ui.KeyIn.Char { ch: 99u32 }, ui.Mods { cmd: true }, Msg.Copy)
+        v.key(ui.KeyIn.Char { ch: 113u32 }, ui.Mods { cmd: true }, Msg.Quit)
+        if s.page is .Settings { settings(s, mut v, p) } else { dashboard(s, mut v, p) }
+    }
+}

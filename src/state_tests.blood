@@ -1,0 +1,123 @@
+namespace machinehealth
+
+test "alert presets map to warning and critical thresholds" {
+    assert thresholds(0u64) == (70.0, 90.0)
+    assert thresholds(1u64) == (55.0, 80.0)
+    assert thresholds(2u64) == (85.0, 95.0)
+    assert threshold_line(0u64) == "Warn 70% · Critical 90%"
+}
+
+test "percent formatting rounds to the displayed precision" {
+    assert fmt_pct0(0.0) == "0%"
+    assert fmt_pct0(12.4) == "12%"
+    assert fmt_pct0(12.5) == "13%"
+    assert fmt_pct1(0.0) == "0.0%"
+    assert fmt_pct1(12.44) == "12.4%"
+    assert fmt_pct1(99.96) == "100.0%"
+    assert fmt_pct0(-3.0) == "0%"
+}
+
+test "byte and rate formatting use compact binary units" {
+    assert fmt_bytes(0u64) == "0 B"
+    assert fmt_bytes(1536u64) == "2 KB"
+    assert fmt_bytes(5u64 * 1024u64 * 1024u64 + 300u64 * 1024u64) == "5.3 MB"
+    assert fmt_bytes(1024u64 * 1024u64 * 1024u64) == "1.0 GB"
+    assert fmt_rate(0.0) == "0 B/s"
+    assert fmt_rate(512.0) == "512 B/s"
+    assert fmt_rate(1_500.0) == "2 KB/s"
+    assert fmt_rate(1_500_000.0) == "1.5 MB/s"
+}
+
+test "durations collapse to the largest two units" {
+    assert fmt_duration(42u64) == "42s"
+    assert fmt_duration(3_720u64) == "1h 2m"
+    assert fmt_duration(90_061u64) == "1d 1h"
+    assert fmt_uptime(-1.0) == "0m"
+    assert fmt_minutes(0i32) == ""
+    assert fmt_minutes(75i32) == "1h 15m"
+}
+
+test "load average renders two decimals" {
+    assert fmt_load(0.0) == "0.00"
+    assert fmt_load(2.1) == "2.10"
+    assert fmt_load(2.456) == "2.46"
+}
+
+test "battery and health labels map from native codes" {
+    assert condition_text(0i32) == "Good"
+    assert condition_text(1i32) == "Fair"
+    assert condition_text(2i32) == "Service"
+    assert pressure_text(1i32) == "Normal"
+    assert pressure_text(2i32) == "Warning"
+    assert pressure_text(4i32) == "Critical"
+    assert thermal_text(0i32) == "Nominal"
+    assert thermal_text(3i32) == "Critical"
+}
+
+test "prefs round trip through the settings file format" {
+    let p = Prefs { menu_bar: 3u64, interval: 2u64, alert: 1u64, theme: 1u64, notify: false, launch_at_login: true }
+    let back = parse_prefs(print_prefs(p))
+    assert back.menu_bar == 3u64
+    assert back.interval == 2u64
+    assert back.alert == 1u64
+    assert back.theme == 1u64
+    assert !back.notify
+    assert back.launch_at_login
+}
+
+test "prefs parser clamps out-of-range values and ignores unknown keys" {
+    let p = parse_prefs("menu_bar\t99\ninterval\t-1\nalert\t7\ntheme\t3\nnotify\t0\nlogin\t1\nfuture\tx\n")
+    assert p.menu_bar == 4u64
+    assert p.interval == 1u64
+    assert p.alert == 2u64
+    assert p.theme == 2u64
+    assert !p.notify
+    assert p.launch_at_login
+}
+
+test "theme preference resolves system, light and dark" {
+    let p = Prefs {}
+    assert prefs_dark(Prefs { theme: 0u64 }, true)
+    assert !prefs_dark(Prefs { theme: 0u64 }, false)
+    assert !prefs_dark(Prefs { theme: 1u64 }, true)
+    assert prefs_dark(Prefs { theme: 2u64 }, false)
+}
+
+test "menu bar title follows the selected display mode" {
+    let s = State {}
+    s.m.cpu_pct = 12.4
+    s.m.mem_pct = 68.2
+    s.m.bat_present = true
+    s.m.bat_pct = 82i32
+    s.prefs.menu_bar = 0u64
+    assert status_title(s) == ""
+    s.prefs.menu_bar = 1u64
+    assert status_title(s) == "CPU 12%"
+    assert status_symbol(s) == "cpu"
+    s.prefs.menu_bar = 2u64
+    assert status_title(s) == "RAM 68%"
+    assert status_symbol(s) == "memorychip"
+    s.prefs.menu_bar = 3u64
+    assert status_title(s) == "12% · 68%"
+    s.prefs.menu_bar = 4u64
+    assert status_title(s) == "82%"
+    assert status_symbol(s) == "battery.75"
+}
+
+test "battery subtitle picks charging, full and discharging wording" {
+    let s = State {}
+    s.m.bat_present = true
+    s.m.bat_pct = 80i32
+    s.m.bat_charging = true
+    s.m.bat_minutes = 75i32
+    assert battery_subtitle(s) == "Charging · 1h 15m to full"
+    s.m.bat_charging = false
+    s.m.bat_charged = true
+    assert battery_subtitle(s) == "Full"
+    s.m.bat_charged = false
+    s.m.bat_pct = 60i32
+    s.m.bat_minutes = 125i32
+    assert battery_subtitle(s) == "2h 5m remaining"
+    s.m.bat_minutes = 0i32
+    assert battery_subtitle(s) == "On battery"
+}

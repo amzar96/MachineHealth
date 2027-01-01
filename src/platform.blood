@@ -1,0 +1,95 @@
+/// Native macOS probes and shell glue. All OS-specific work lives in `native/`.
+namespace machinehealth
+
+@repr(C) pub struct CpuTicks {
+    pub user: u64 = 0u64
+    pub system: u64 = 0u64
+    pub idle: u64 = 0u64
+    pub nice: u64 = 0u64
+}
+
+@repr(C) pub struct MemoryInfo {
+    pub total: u64 = 0u64
+    pub free: u64 = 0u64
+    pub active: u64 = 0u64
+    pub inactive: u64 = 0u64
+    pub wired: u64 = 0u64
+    pub compressed: u64 = 0u64
+    pub purgeable: u64 = 0u64
+    pub speculative: u64 = 0u64
+    pub swap_total: u64 = 0u64
+    pub swap_used: u64 = 0u64
+    pub page_size: u64 = 0u64
+}
+
+@repr(C) pub struct DiskInfo {
+    pub used: u64 = 0u64
+    pub total: u64 = 0u64
+    pub free: u64 = 0u64
+}
+
+@repr(C) pub struct NetInfo {
+    pub rx: u64 = 0u64
+    pub tx: u64 = 0u64
+}
+
+@repr(C) pub struct BatteryInfo {
+    pub present: i32 = 0i32
+    pub percent: i32 = 0i32
+    pub charging: i32 = 0i32
+    pub charged: i32 = 0i32
+    pub cycle_count: i32 = 0i32
+    pub time_remaining_min: i32 = 0i32
+    pub condition: i32 = 0i32
+    pub design_capacity: i32 = 0i32
+    pub max_capacity: i32 = 0i32
+    pub current_capacity: i32 = 0i32
+}
+
+@repr(C) @derive(Copy) pub struct Point2 {
+    pub x: f64
+    pub y: f64
+}
+
+@repr(C) pub struct LoadAvg {
+    pub one: f64 = 0.0
+    pub five: f64 = 0.0
+    pub fifteen: f64 = 0.0
+}
+
+/// C ABI exposed by `native/macos.m` and `native/probe.c`.
+pub extern service Platform {
+    fn mh_status_install(wake_fd: i32) = "mh_status_install"
+    fn mh_status_set(title: [u8], symbol: [u8], show_icon: i32) = "mh_status_set"
+    fn mh_status_anchor(panel_w: f64, panel_h: f64) -> Point2 = "mh_status_anchor"
+    fn mh_activate() = "mh_activate"
+    fn mh_is_active() -> i32 = "mh_is_active"
+    fn mh_system_dark() -> i32 = "mh_system_dark"
+    fn mh_thermal_state() -> i32 = "mh_thermal_state"
+    fn mh_terminate() = "mh_terminate"
+    fn mh_copy_text(text: [u8]) = "mh_copy_text"
+    fn mh_notify(title: [u8], body: [u8]) = "mh_notify"
+    fn mh_launch_at_login_get() -> i32 = "mh_launch_at_login_get"
+    fn mh_launch_at_login_set(enabled: i32) -> i32 = "mh_launch_at_login_set"
+    fn mh_init_specs() = "mh_init_specs"
+    fn mh_hostname() -> std.ffi.CStr = "mh_hostname"
+    fn mh_model() -> std.ffi.CStr = "mh_model"
+    fn mh_chip() -> std.ffi.CStr = "mh_chip"
+    fn mh_os_version() -> std.ffi.CStr = "mh_os_version"
+    fn mh_physical_memory() -> u64 = "mh_physical_memory"
+    fn mh_core_count() -> i32 = "mh_core_count"
+    fn mh_physical_cores() -> i32 = "mh_physical_cores"
+    fn mh_uptime() -> f64 = "mh_uptime"
+    fn mh_cpu_ticks(mut out: CpuTicks) -> i32 = "mh_cpu_ticks"
+    fn mh_memory(mut out: MemoryInfo) -> i32 = "mh_memory"
+    fn mh_memory_pressure() -> i32 = "mh_memory_pressure"
+    fn mh_disk(mut out: DiskInfo) -> i32 = "mh_disk"
+    fn mh_net(mut out: NetInfo) -> i32 = "mh_net"
+    fn mh_battery(mut out: BatteryInfo) -> i32 = "mh_battery"
+    fn mh_load() -> LoadAvg = "mh_load"
+    fn mh_read(fd: i32, buf: [u8]) -> i64 = "mh_read"
+    fn mh_write(fd: i32, buf: [u8]) -> i64 = "mh_write"
+    fn mh_pipe(mut fds: std.sys.PipePair) -> i32 = "mh_pipe"
+    fn mh_nonblock(fd: i32) -> i32 = "mh_nonblock"
+    fn mh_pump(timeout_ms: f64) -> i32 = "mh_pump"
+}

@@ -1,0 +1,295 @@
+namespace machinehealth
+
+fn publish_title(s: State) needs { Platform } {
+    let title = status_title(s)
+    let symbol = status_symbol(s)
+    let tb: [u8] = title
+    let sb: [u8] = symbol
+    Platform.mh_status_set(tb, sb, 1i32)
+}
+
+fn apply_look(s: State, mut r: ui.app.Runner<ui.app.Main, Msg>) -> bool needs { ui.WindowHost } {
+    let knobs = if s.dark {
+        ui.GlassKnobs {
+            glass_opacity: 0.0
+            frost_opacity: 0.90
+            tint_alpha: 0.55
+            corner_radius: 16.0
+            tint_rgb: 0x0B0F15u32
+            style: ui.GlassStyle.Regular
+            appearance: ui.GlassAppearance.Dark
+        }
+    } else {
+        ui.GlassKnobs {
+            glass_opacity: 0.0
+            frost_opacity: 0.90
+            tint_alpha: 0.30
+            corner_radius: 16.0
+            tint_rgb: 0xF2F5FAu32
+            style: ui.GlassStyle.Regular
+            appearance: ui.GlassAppearance.Light
+        }
+    }
+    r.with_window(ui.app.MAIN) { mut w =>
+        let _ = w.set_glass(knobs)
+        let _ = w.set_theme(if s.dark { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light })
+    }
+}
+
+fn resolve_dark(s: State) -> bool needs { Platform } {
+    prefs_dark(s.prefs, Platform.mh_system_dark() == 1i32)
+}
+
+fn interval_ns(s: State) -> u64 {
+    INTERVALS[s.prefs.interval] * 1_000_000_000u64
+}
+
+fn drain_codes(mut s: State, rfd: i32) -> bool needs { Platform } {
+    let buf: [u8; 32] = [
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    ]
+    let n = Platform.mh_read(rfd, buf)
+    let any = false
+    if n > 0i64 {
+        any = true
+        let i: u64 = 0u64
+        let count = n.to_u64()
+        while i < count && i < 32u64 {
+            let code = buf[i]
+            if code == 1u8 {
+                s.panel_visible = !s.panel_visible
+                s.page = .Dashboard
+                s.dirty = true
+            } else if code == 4u8 {
+                s.sample_now = true
+            } else if code == 5u8 {
+                s.panel_visible = true
+                s.page = .Settings
+                s.dirty = true
+            } else if code == 6u8 {
+                s.quit_pending = true
+            } else if code == 7u8 {
+                if s.panel_visible {
+                    s.panel_visible = false
+                    s.page = .Dashboard
+                    s.dirty = true
+                }
+            }
+            i += 1u64
+        }
+    }
+    any
+}
+
+fn after_events(mut s: State) needs { Platform, std.sys.Clock, std.sys.Env, std.os.Libc } {
+    if s.sample_now {
+        s.sample_now = false
+        s.sample()
+        s.dirty = true
+        let want_dark = resolve_dark(s)
+        if want_dark != s.dark {
+            s.dark = want_dark
+            s.appearance_dirty = true
+        }
+    }
+    if s.notify_pending {
+        s.notify_pending = false
+        if s.prefs.notify {
+            let tb: [u8] = s.notify_title
+            let bb: [u8] = s.notify_body
+            Platform.mh_notify(tb, bb)
+        }
+    }
+    if s.copy_pending {
+        s.copy_pending = false
+        let text = summary_text(s)
+        let tb: [u8] = text
+        Platform.mh_copy_text(tb)
+        s.toast = "Copied report to clipboard"
+        s.toast_until = std.sys.Clock.now() + 2_500_000_000u64
+        s.dirty = true
+    }
+    if s.login_apply {
+        s.login_apply = false
+        let _ = Platform.mh_launch_at_login_set(if s.prefs.launch_at_login { 1i32 } else { 0i32 })
+        let real = Platform.mh_launch_at_login_get() == 1i32
+        s.prefs.launch_at_login = real
+        s.save_pending = true
+        s.dirty = true
+    }
+    if s.save_pending {
+        s.save_pending = false
+        let _ = write_prefs(s.prefs)
+    }
+    if s.title_dirty {
+        s.title_dirty = false
+        publish_title(s)
+        if s.panel_visible {
+            let a = Platform.mh_status_anchor(PANEL_W.to_f64(), PANEL_H.to_f64())
+            s.panel_x = a.x.to_f32()
+            s.panel_y = a.y.to_f32()
+            s.dirty = true
+        }
+    }
+}
+
+fn run_panel(mut s: State, rfd: i32) -> bool needs { Platform, ui.WindowHost, std.sys.Clock, std.sys.Env, std.os.Libc } {
+    let a = Platform.mh_status_anchor(PANEL_W.to_f64(), PANEL_H.to_f64())
+    s.panel_x = a.x.to_f32()
+    s.panel_y = a.y.to_f32()
+    s.boot_pending = true
+    s.dirty = false
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    r.set_quit_policy(.Explicit)
+    let alive = true
+    let first = true
+    while alive {
+        alive = r.next(mut s,
+            { s, mut sh =>
+                let origin = ui.app.Point { x: s.panel_x, y: s.panel_y }
+                sh.window_with(ui.app.MAIN, "MachineHealth", ui.app.WindowSpec {
+                    kind: .FloatingPanel {
+                        size: ui.Size { w: PANEL_W, h: PANEL_H }
+                        origin: .Some(origin)
+                        focus: .Activating
+                        visible: true
+                        close: .Hide
+                    }
+                    theme: if s.dark { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }
+                })
+                sh.fd(rfd, Msg.Wake)
+                sh.every("sample", std.time.seconds(INTERVALS[s.prefs.interval].to_i64()), Msg.Sample)
+                if s.boot_pending {
+                    sh.at("boot", std.sys.Clock.now() + 25_000_000u64, Msg.Boot)
+                }
+            },
+            { _id, s, mut v =>
+                draw(s, mut v)
+            },
+            { mut s, move w, mut c =>
+                match move w {
+                    .Wake => { s.wake_pending = true }
+                    .Boot => { s.boot_pending = false; s.dirty = true }
+                    .Sample => { s.sample_now = true }
+                    .Refresh => { s.sample_now = true }
+                    .Tab(tab) => { s.tab = tab; s.dirty = true }
+                    .Go(page) => { s.page = page; s.dirty = true }
+                    .Copy => { s.copy_pending = true }
+                    .Quit => { s.quit_pending = true }
+                    .Hide => {
+                        if s.panel_visible {
+                            s.panel_visible = false
+                            s.page = .Dashboard
+                            s.dirty = true
+                        }
+                    }
+                    .SetMenuBar(ix) => { s.prefs.menu_bar = ix; s.save_pending = true; s.title_dirty = true; s.dirty = true }
+                    .SetInterval(ix) => { s.prefs.interval = ix; s.save_pending = true; s.dirty = true }
+                    .SetAlert(ix) => { s.prefs.alert = ix; s.save_pending = true; s.dirty = true }
+                    .SetTheme(ix) => { s.prefs.theme = ix; s.save_pending = true; s.appearance_dirty = true; s.dirty = true }
+                    .SetNotify(on) => { s.prefs.notify = on; s.save_pending = true; s.dirty = true }
+                    .SetLogin(on) => { s.prefs.launch_at_login = on; s.login_apply = true; s.dirty = true }
+                }
+                let _ = c
+            })
+
+        if first {
+            first = false
+            let _ = apply_look(s, mut r)
+            s.dirty = true
+            Platform.mh_activate()
+        }
+
+        if s.wake_pending {
+            s.wake_pending = false
+            let _ = drain_codes(mut s, rfd)
+        }
+
+        after_events(mut s)
+
+        if s.appearance_dirty {
+            s.appearance_dirty = false
+            let want_dark = resolve_dark(s)
+            s.dark = want_dark
+            if s.panel_visible {
+                let _ = apply_look(s, mut r)
+            }
+            s.dirty = true
+        }
+
+        if s.dirty {
+            s.dirty = false
+            if s.panel_visible {
+                r.invalidate_all()
+                r.wake_now()
+            }
+        }
+
+        if s.quit_pending || !s.panel_visible {
+            break
+        }
+    }
+    r.close()
+    !s.quit_pending
+}
+
+fn main_loop() -> u8 needs { Platform, std.sys.Env, std.os.Libc, std.sys.Clock, ui.WindowHost } {
+    let fds = std.sys.PipePair { read: -1i32, write: -1i32 }
+    let _ = Platform.mh_pipe(mut fds)
+    let rfd = fds.read
+    let wfd = fds.write
+    let _ = Platform.mh_nonblock(rfd)
+
+    Platform.mh_init_specs()
+    Platform.mh_status_install(wfd)
+
+    let s = State {}
+    s.prefs = read_prefs()
+    s.prefs.launch_at_login = Platform.mh_launch_at_login_get() == 1i32
+    s.dark = resolve_dark(s)
+    s.specs()
+    s.sample()
+    s.title_dirty = false
+    publish_title(s)
+
+    let next_ns = std.sys.Clock.now() + interval_ns(s)
+    let running = true
+    while running {
+        let now = std.sys.Clock.now()
+
+        if !s.panel_visible {
+            let due = if next_ns > now { next_ns - now } else { 0u64 }
+            let wait_ms = (due / 1_000_000u64).to_f64()
+            let _ = Platform.mh_pump(wait_ms)
+            let _ = drain_codes(mut s, rfd)
+            let t2 = std.sys.Clock.now()
+            if s.sample_now || t2 >= next_ns {
+                s.sample_now = true
+                next_ns = t2 + interval_ns(s)
+            }
+            after_events(mut s)
+            if s.quit_pending {
+                running = false
+                break
+            }
+        }
+
+        if s.panel_visible {
+            let keep = run_panel(mut s, rfd)
+            s.panel_visible = false
+            if !keep {
+                running = false
+                break
+            }
+            next_ns = std.sys.Clock.now() + interval_ns(s)
+        }
+    }
+    0u8
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, std.sys.Threads.Live, ui.WindowHost, Platform } {
+        main_loop()
+    }
+}

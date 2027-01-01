@@ -1,0 +1,27 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+
+jobs:
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/blood
+      - name: Ensure Clang 17+
+        run: |
+          if ! clang --version | grep -Eq 'version (1[7-9]|[2-9][0-9])\.'; then
+            brew install llvm
+            echo "BLOOD_CC=$(brew --prefix llvm)/bin/clang" >> "$GITHUB_ENV"
+          fi
+      - name: Check
+        run: blood check src/main.blood
+      - name: Test
+        run: blood test src/state_tests.blood
+      - name: Bundle
+        run: ./bundle.sh
