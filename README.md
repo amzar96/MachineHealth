@@ -48,7 +48,15 @@
 
 ```sh
 brew tap amzar96/tap
+brew trust --cask amzar96/tap/machinehealth   # Homebrew 7+ only
 brew install --cask machinehealth
+```
+
+Updating an existing install:
+
+```sh
+brew trust --cask amzar96/tap/machinehealth   # Homebrew 7+ only
+brew upgrade --cask machinehealth
 ```
 
 > MachineHealth is not notarized by Apple. If macOS blocks it on first launch:
